@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>What Makes a Successful Steam Game?</title>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<script src="https://unpkg.com/d3-svg-annotation@2.5.1/d3-annotation.min.js"></script>
+<script src="games_data.js"></script>
+<style>
+  :root {
+    --ink: #1c1c1e;
+    --muted: #6b7280;
+    --accent: #1b6ca8;
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --border: #e5e7eb;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Segoe UI", -apple-system, Roboto, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    margin: 0;
+    padding: 32px 20px 60px;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.3px; }
+  #subtitle { color: var(--muted); margin: 0 0 20px; font-size: 15px; }
+
+  #scene-box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 5px solid var(--accent);
+    border-radius: 6px;
+    padding: 16px 20px;
+    margin-bottom: 16px;
+    font-size: 15px;
+    line-height: 1.55;
+    min-height: 54px;
+  }
+  #scene-box strong { color: var(--accent); }
+
+  #panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px 16px 8px;
+  }
+
+  #toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  #genre-control {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    color: var(--muted);
+  }
+  select {
+    padding: 6px 10px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    font-size: 14px;
+    background: #fff;
+  }
+  select:disabled { background: #f0f0f0; color: #aaa; cursor: not-allowed; }
+
+  #chart-container svg { overflow: visible; }
+  .axis-label { font-size: 13px; fill: var(--muted); }
+  .axis text { font-size: 11px; fill: #444; }
+  .axis path, .axis line { stroke: #ddd; }
+
+  .bubble { stroke: none; }
+
+  .annotation-note-title { font-weight: 700; font-size: 12.5px; }
+  .annotation-note-label { font-size: 11.5px; }
+  .annotation path, .annotation line { stroke: var(--ink); }
+
+  #controls { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; }
+  button.nav {
+    background: var(--accent); color: #fff; border: none;
+    padding: 10px 22px; border-radius: 5px; font-size: 14px; cursor: pointer;
+  }
+  button.nav:disabled { background: #d1d5db; cursor: default; }
+  button.nav:hover:not(:disabled) { background: #145684; }
+  #scene-indicator { font-size: 13px; color: var(--muted); }
+
+  #legend {
+    display: flex; flex-wrap: wrap; gap: 10px 18px;
+    padding: 12px 4px 4px; font-size: 12.5px; color: #333;
+    border-top: 1px solid var(--border); margin-top: 10px;
+  }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .legend-swatch { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+
+  .tooltip {
+    position: fixed;
+    background: #1c1c1e;
+    color: #fff;
+    padding: 8px 12px;
+    border-radius: 5px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    pointer-events: none;
+    opacity: 0;
+    max-width: 240px;
+    z-index: 10;
+    transition: opacity 0.1s;
+  }
+  .tooltip strong { display: block; font-size: 13px; margin-bottom: 2px; }
+
+  footer { color: var(--muted); font-size: 12px; margin-top: 18px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>What Makes a Successful Steam Game?</h1>
+  <p id="subtitle">Exploring release year, review scores, ownership, and genre across 16,807 Steam games</p>
+
+  <div id="scene-box"></div>
+
+  <div id="panel">
+    <div id="toolbar">
+      <div id="genre-control">
+        <label for="genreSelect">Genre:</label>
+        <select id="genreSelect" disabled>
+          <option value="All">All Genres</option>
+        </select>
+      </div>
+      <span id="scene-indicator"></span>
+    </div>
+
+    <div id="chart-container"></div>
+
+    <div id="legend"></div>
+
+    <div id="controls">
+      <button class="nav" id="prevBtn">&larr; Previous</button>
+      <button class="nav" id="nextBtn">Next &rarr;</button>
+    </div>
+  </div>
+
+  <footer>Bubble size = estimated owners. Data: steam.csv (games with 20+ total reviews, released 1997&ndash;2019).</footer>
+</div>
+
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+/* =========================================================
+   PARAMETERS (state variables)
+   ========================================================= */
+let currentScene = 0;          // 0, 1, 2
+let selectedGenre = "All";     // used only in Scene 3
+const totalScenes = 3;
+
+/* =========================================================
+   DATA (loaded from games_data.js as GAMES_DATA)
+   Fields: n=name, y=year, g=genre, p=% positive reviews,
+           t=total reviews, o=estimated owners
+   ========================================================= */
+const data = GAMES_DATA;
+
+const GENRES = Array.from(new Set(data.map(d => d.g))).sort();
+
+const GENRE_COLORS = {
+  "Action": "#e6194b", "Adventure": "#3cb44b", "Casual": "#f2c744",
+  "Indie": "#4363d8", "Simulation": "#f58231", "Strategy": "#911eb4",
+  "Free to Play": "#42d4d4", "RPG": "#f032e6", "Racing": "#8fce00",
+  "Sports": "#008080", "Early Access": "#9a6324", "Massively Multiplayer": "#800000",
+  "Other": "#9aa0a6"
+};
+const colorOf = g => GENRE_COLORS[g] || "#9aa0a6";
+
+/* =========================================================
+   CHART SETUP (built once — reused/restyled across scenes)
+   ========================================================= */
+const margin = { top: 30, right: 30, bottom: 55, left: 60 };
+const fullWidth = 1000, fullHeight = 520;
+const width = fullWidth - margin.left - margin.right;
+const height = fullHeight - margin.top - margin.bottom;
+
+const svg = d3.select("#chart-container")
+  .append("svg")
+  .attr("viewBox", `0 0 ${fullWidth} ${fullHeight}`)
+  .attr("width", "100%")
+  .attr("height", "auto")
+  .append("g")
+  .attr("transform", `translate(${margin.left},${margin.top})`);
+
+const x = d3.scaleLinear()
+  .domain(d3.extent(data, d => d.y))
+  .nice()
+  .range([0, width]);
+
+const y = d3.scaleLinear()
+  .domain([0, 100])
+  .range([height, 0]);
+
+const r = d3.scaleSqrt()
+  .domain([0, d3.max(data, d => d.o)])
+  .range([1.5, 22]);
+
+svg.append("g")
+  .attr("class", "axis")
+  .attr("transform", `translate(0,${height})`)
+  .call(d3.axisBottom(x).tickFormat(d3.format("d")));
+
+svg.append("g")
+  .attr("class", "axis")
+  .call(d3.axisLeft(y).ticks(6).tickFormat(d => d + "%"));
+
+svg.append("text")
+  .attr("class", "axis-label")
+  .attr("text-anchor", "middle")
+  .attr("x", width / 2)
+  .attr("y", height + 40)
+  .text("Release Year");
+
+svg.append("text")
+  .attr("class", "axis-label")
+  .attr("text-anchor", "middle")
+  .attr("transform", "rotate(-90)")
+  .attr("x", -height / 2)
+  .attr("y", -44)
+  .text("Positive Review %");
+
+const tooltip = d3.select("#tooltip");
+
+// bubbles — drawn once, restyled per scene (this is the visual template)
+const bubbles = svg.selectAll(".bubble")
+  .data(data)
+  .join("circle")
+  .attr("class", "bubble")
+  .attr("cx", d => x(d.y) + (Math.random() - 0.5) * 6) // tiny jitter so same-year points don't fully overlap
+  .attr("cy", d => y(d.p))
+  .attr("r", d => r(d.o))
+  .attr("fill", d => colorOf(d.g))
+  .attr("fill-opacity", 0.5)
+  .on("mouseover", (event, d) => {
+    tooltip.style("opacity", 1).html(
+      `<strong>${d.n}</strong>` +
+      `Year: ${d.y}<br>` +
+      `Genre: ${d.g}<br>` +
+      `Positive reviews: ${d.p}% (${d.t.toLocaleString()} total)<br>` +
+      `Est. owners: ~${formatOwners(d.o)}`
+    );
+  })
+  .on("mousemove", (event) => {
+    tooltip.style("left", (event.clientX + 14) + "px")
+           .style("top", (event.clientY - 10) + "px");
+  })
+  .on("mouseout", () => tooltip.style("opacity", 0));
+
+function formatOwners(n) {
+  if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
+  if (n >= 1000) return Math.round(n / 1000) + "K";
+  return n;
+}
+
+// annotation layer, cleared/redrawn each scene
+const annoGroup = svg.append("g").attr("class", "annotation-group");
+
+/* =========================================================
+   LEGEND
+   ========================================================= */
+const legend = d3.select("#legend");
+GENRES.forEach(g => {
+  const item = legend.append("div").attr("class", "legend-item");
+  item.append("span").attr("class", "legend-swatch").style("background", colorOf(g));
+  item.append("span").text(g);
+});
+
+/* =========================================================
+   GENRE DROPDOWN (Scene 3 trigger)
+   ========================================================= */
+const genreSelect = document.getElementById("genreSelect");
+GENRES.forEach(g => {
+  const opt = document.createElement("option");
+  opt.value = g;
+  opt.textContent = g;
+  genreSelect.appendChild(opt);
+});
+genreSelect.addEventListener("change", () => {
+  selectedGenre = genreSelect.value;
+  render();
+});
+
+/* =========================================================
+   SCENE-SPECIFIC HELPERS
+   ========================================================= */
+function topRatedGames(minReviews = 5000, n = 20) {
+  return data.filter(d => d.t >= minReviews)
+             .sort((a, b) => b.p - a.p)
+             .slice(0, n);
+}
+
+function genreStats(genre) {
+  const rows = data.filter(d => d.g === genre);
+  const avg = d3.mean(rows, d => d.p);
+  const topOwned = rows.slice().sort((a, b) => b.o - a.o)[0];
+  return { count: rows.length, avg: avg ? avg.toFixed(1) : "0", topOwned };
+}
+
+function clearAnnotations() { annoGroup.html(""); }
+
+// Places the note box wherever it fits, then clamps it so it can never
+// fall outside the plot area (which is what was clipping/hiding text before).
+const NOTE_WIDTH = 190;
+const NOTE_HEIGHT_EST = 74; // rough box height for a 2-line title+label at this wrap width
+
+function addAnnotation(px, py, title, label, fixedPos) {
+  let noteX, noteY;
+
+  if (fixedPos) {
+    noteX = fixedPos.x;
+    noteY = fixedPos.y;
+  } else {
+    // pick a starting direction based on which quadrant the anchor point is in,
+    // so the note tends to open away from the nearest edge
+    let dx = px < width / 2 ? 50 : -50 - NOTE_WIDTH;
+    let dy = py < height / 2 ? 40 : -40 - NOTE_HEIGHT_EST;
+    noteX = px + dx;
+    noteY = py + dy;
+  }
+
+  // hard clamp: note box must stay fully inside [0,width] x [0,height]
+  noteX = Math.max(8, Math.min(noteX, width - NOTE_WIDTH - 8));
+  noteY = Math.max(8, Math.min(noteY, height - NOTE_HEIGHT_EST - 8));
+
+  const dx = noteX - px;
+  const dy = noteY - py;
+
+  const anno = d3.annotation()
+    .type(d3.annotationCallout)
+    .annotations([{
+      note: { title, label, wrap: NOTE_WIDTH },
+      x: px, y: py, dx, dy
+    }]);
+  annoGroup.call(anno);
+}
+
+/* =========================================================
+   MAIN RENDER — sets bubble styling + annotations + text
+   for the current (currentScene, selectedGenre) state
+   ========================================================= */
+function render() {
+  clearAnnotations();
+
+  document.getElementById("scene-indicator").textContent = `Scene ${currentScene + 1} of ${totalScenes}`;
+  document.getElementById("prevBtn").disabled = currentScene === 0;
+  document.getElementById("nextBtn").disabled = currentScene === totalScenes - 1;
+  genreSelect.disabled = currentScene !== 2;
+
+  const t = bubbles.transition().duration(500);
+
+  if (currentScene === 0) {
+    // Scene 1: Steam's Growth — show everything, no fading
+    t.attr("fill-opacity", 0.5)
+     .attr("fill", d => colorOf(d.g))
+     .attr("r", d => r(d.o));
+
+    document.getElementById("scene-box").innerHTML =
+      `<strong>Scene 1 of 3 — Steam's Growth.</strong> Each bubble is one Steam game (${data.length.toLocaleString()} total, 1997&ndash;2019). ` +
+      `Notice how sparse the chart is before 2010 and how dense it becomes after 2014 -> Steam Greenlight and Steam Direct opened the floodgates, ` +
+      `saturating the catalog with Indie and Casual titles.`;
+
+    addAnnotation(x(2017), y(15), "Rapid catalog growth",
+      "After 2014, thousands of new games launched every year — far more than Steam's first decade combined.",
+      { x: 400, y: height - NOTE_HEIGHT_EST - 60 });
+
+  } else if (currentScene === 1) {
+    // Scene 2: Top Performing Games — highlight top 50, fade rest
+    const top20 = new Set(topRatedGames(5000, 50).map(d => d.n));
+    t.attr("fill-opacity", d => top20.has(d.n) ? 0.95 : 0.05)
+     .attr("fill", d => top20.has(d.n) ? colorOf(d.g) : "#9aa0a6")
+     .attr("r", d => top20.has(d.n) ? Math.max(r(d.o), 6) : r(d.o));
+
+    document.getElementById("scene-box").innerHTML =
+      `<strong>Scene 2 of 3 — Top Performing Games.</strong> Among games with at least 5,000 total reviews, these are the ` +
+      `20 with the highest percentage of positive reviews. They span multiple genres, proving that broad audience approval isn't limited to any one style of game, ` +
+      `it depends more on execution.`;
+
+    const best = topRatedGames(5000, 50)[0];
+    if (best) {
+      addAnnotation(x(best.y), y(best.p), "Highest-rated (5,000+ reviews)",
+        `${best.n} — ${best.p}% positive across ${best.t.toLocaleString()} reviews.`,
+        { x: 400, y: 100 });
+    }
+
+  } else if (currentScene === 2) {
+    // Scene 3: Genre Exploration
+    if (selectedGenre === "All") {
+      t.attr("fill-opacity", 0.5)
+       .attr("fill", d => colorOf(d.g))
+       .attr("r", d => r(d.o));
+
+      document.getElementById("scene-box").innerHTML =
+        `<strong>Scene 3 of 3 — Genre Exploration.</strong> Pick a genre from the dropdown above to highlight it and see how it compares ` +
+        `on review scores, release timing, and audience size.`;
+    } else {
+      t.attr("fill-opacity", d => d.g === selectedGenre ? 0.9 : 0.04)
+       .attr("fill", d => d.g === selectedGenre ? colorOf(d.g) : "#9aa0a6")
+       .attr("r", d => d.g === selectedGenre ? Math.max(r(d.o), 3) : r(d.o));
+
+      const stats = genreStats(selectedGenre);
+      document.getElementById("scene-box").innerHTML =
+        `<strong>Scene 3 of 3 — Genre Exploration.</strong> <strong>${selectedGenre}</strong>: ${stats.count.toLocaleString()} games in this dataset, ` +
+        `averaging <strong>${stats.avg}%</strong> positive reviews.` +
+        (stats.topOwned ? ` Its largest audience: <em>${stats.topOwned.n}</em> (~${formatOwners(stats.topOwned.o)} estimated owners).` : "");
+
+      if (stats.topOwned) {
+        addAnnotation(x(stats.topOwned.y), y(stats.topOwned.p), `Biggest ${selectedGenre} title`,
+          `${stats.topOwned.n} — ~${formatOwners(stats.topOwned.o)} owners.`);
+      }
+    }
+  }
+}
+
+/* =========================================================
+   TRIGGERS
+   ========================================================= */
+document.getElementById("nextBtn").addEventListener("click", () => {
+  if (currentScene < totalScenes - 1) {
+    currentScene += 1;
+    render();
+  }
+});
+document.getElementById("prevBtn").addEventListener("click", () => {
+  if (currentScene > 0) {
+    currentScene -= 1;
+    render();
+  }
+});
+
+// initial render
+render();
+</script>
+</body>
+</html>
